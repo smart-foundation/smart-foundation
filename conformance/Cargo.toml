@@ -1,0 +1,98 @@
+# smart-conformance — the conformance kit: a schema-only fixture host, a
+# client suite and an implementation suite.
+#
+# THE LAW THIS CRATE EXISTS TO MAKE MECHANICAL (foundation L1, L2, L8):
+#
+#   L1 — contract-only coupling. This crate's dependency graph holds the
+#        CONTRACT crate, the capnp runtime and the RPC runtime. It holds NO
+#        implementation crate (`smart-lib`, `smart-lib-ng`) and NO client
+#        crate (`smart-cli`): a client proves itself by CALLING this crate's
+#        assertions, never by being linked into them.
+#   L2 — anonymity. The fixture host here is a provider with NOTHING
+#        installed behind it: it is written from the schema alone. A client
+#        that passes the client suite against it works against any conformant
+#        host, because it never learned the host's identity.
+#   L8 — openness. A new client, a new implementation or a new language adds
+#        a FILE. It never edits the contract, the fixture host or the suite.
+#
+# publish = false FOR NOW, and the switch is mechanical:
+#
+#   The contract crate `smart-protocol` MUST be published to crates.io FIRST
+#   (publishing freezes the contract surface — see the foundation plan's
+#   Phase 1). A published `smart-conformance` may not carry a path
+#   dependency: crates.io resolves dependencies from the registry, and a path
+#   dependency is stripped on publish, which would leave the crate with no
+#   contract at all.
+#
+#   THE EXACT CHANGE AT PUBLISH TIME — one line, in this file:
+#
+#       - smart-protocol = { path = "../../smart-protocol-rs", version = "0.1.0", default-features = false, features = [...] }
+#       + smart-protocol = { version = "0.1.0", default-features = false, features = [...] }
+#
+#   and, in the `[package]` section:
+#
+#       - publish = false
+#       + publish = true
+#
+#   The `version = "0.1.0"` requirement is ALREADY there, so the publish-time
+#   edit is a deletion of the `path = ...` key — nothing else moves. The
+#   published crate then resolves `smart-protocol` from crates.io, by
+#   version, exactly as law L1 demands.
+
+[package]
+name = "smart-conformance"
+version = "0.1.0"
+edition = "2021"
+description = "The conformance kit: a schema-only fixture host, a client suite and an implementation suite for the smart-protocol contract."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["capnp", "conformance", "protocol", "testing"]
+categories = ["development-tools::testing"]
+# Switch to `true` when the contract crate `smart-protocol` is published —
+# see the publish-time recipe in the comment above.
+publish = false
+
+[workspace]
+
+[lib]
+name = "smart_conformance"
+path = "src/lib.rs"
+
+# The fixture host, as a binary: a third-party client can be pointed at it
+# over a unix socket or a TCP port, with nothing installed behind it.
+[[bin]]
+name = "fixture-host"
+path = "src/bin/fixture-host.rs"
+
+[features]
+default = ["schema-network", "schema-discovery"]
+
+# The network family: the fixture host serves it, and the client suite's
+# shape agreement is asserted over it.
+schema-network = ["smart-protocol/schema-network"]
+# The discovery family: the fixture host publishes itself through it, so a
+# client can learn of the provider without knowing it.
+schema-discovery = ["smart-protocol/schema-discovery"]
+
+[dependencies]
+# The CONTRACT: generated capnp bindings plus the generated schema/ordinal
+# lookups. By PATH for now (the crate is not published); by VERSION at
+# publish time — the recipe is in the header comment.
+#
+# `default-features = false` keeps the contract's own defaults (the network
+# family) out of a `--no-default-features` build: this crate's own features
+# above turn each family on explicitly.
+smart-protocol = { path = "../../smart-protocol-rs", version = "0.1.0", default-features = false, features = ["std"] }
+# The capnp runtime, the canonical contract's line (0.27.x).
+capnp = { version = "0.27.2", default-features = false, features = ["alloc"] }
+# The contract's own CALL MODEL (rpc.capnp): the fixture host speaks it, and
+# the suite's transport interchange is asserted over it.
+capnp-rpc = "0.27.2"
+# The executor capnp-rpc's futures are driven on.
+futures = { version = "0.3", features = ["executor"] }
+
+[build-dependencies]
+# The codegen for the FIXTURE schema — a schema deliberately OUTSIDE the
+# contract tree, so a client can be shown reaching a contract it never
+# compiled.
+capnpc = "0.27.0"
