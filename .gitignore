@@ -1,0 +1,6 @@
+# Build noise only. inventory.json is generated data and is committed on purpose;
+# scripts/ is the foundation's own gate and is committed on purpose.
+target/
+*.pyc
+__pycache__/
+.venv/
