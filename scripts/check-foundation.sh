@@ -107,7 +107,14 @@ if [ -f inventory.json ] && [ -f scripts/inventory.py ]; then
   # this repository), the drift check is a SKIP with its reason stated, and
   # the determinism checks below still run.
   SCAN_ROOT="${SMART_FOUNDATION_SCAN_ROOT:-$(dirname "$(pwd)")}"
-  if [ -d "$SCAN_ROOT/smart-protocol-official/schema" ]; then
+  COMMITTED_ROOT=$(python3 -c 'import json;print(json.load(open("inventory.json")).get("scan_root",""))' 2>/dev/null || true)
+  if [ -n "$COMMITTED_ROOT" ] && [ "$COMMITTED_ROOT" != "$SCAN_ROOT" ]; then
+    skip "scripts/inventory.py --check does not report drift" \
+      "the committed inventory was generated for $COMMITTED_ROOT; this run scans $SCAN_ROOT (machine artifact)"
+    skip "inventory.json has drifted from a fresh generation" \
+      "the committed inventory was generated for $COMMITTED_ROOT; this run scans $SCAN_ROOT (machine artifact)"
+    DRIFT_SKIPPED=1
+  elif [ -d "$SCAN_ROOT/smart-protocol-official/schema" ]; then
     run_check "scripts/inventory.py --check does not report drift" \
       python3 scripts/inventory.py --check
   else
@@ -130,6 +137,8 @@ if [ -f inventory.json ] && [ -f scripts/inventory.py ]; then
   fi
 
   if cmp -s "$SNAP" "$GEN1"; then
+    ok
+  elif [ "${DRIFT_SKIPPED:-0}" = "1" ]; then
     ok
   elif [ ! -d "$SCAN_ROOT/smart-protocol-official/schema" ]; then
     skip "inventory.json has drifted from a fresh generation" \

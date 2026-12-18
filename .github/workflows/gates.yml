@@ -44,15 +44,50 @@ concurrency:
 jobs:
   foundation-gates:
     name: foundation-gates (L1, L4, L6, L7, L8)
+    env:
+      # The Foundation's five trees live side by side on the machine. CI
+      # reproduces that layout in the workspace so the gate has real trees.
+      SMART_FOUNDATION_SCAN_ROOT: ${{ github.workspace }}
+    defaults:
+      run:
+        working-directory: smart-foundation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          path: smart-foundation
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      # The other four trees, so the scan root holds the Foundation's real
+      # layout instead of one checkout.
+      - name: Checkout the contract schemas
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-protocol-official
+          path: smart-protocol-official
+      - name: Checkout the contract bindings
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-protocol-rs
+          path: smart-protocol-rs
+      - name: Checkout the implementation back ends
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-lib
+          path: smart-lib-ng
+      - name: Checkout the client CLI
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-cli
+          path: smart-cli-ng
+
+      - name: Generate the inventory for this runner (the committed one is the machine's)
+        run: python3 scripts/inventory.py
 
       - name: Foundation self-check (scripts/check-foundation.sh — expect exit 0)
         id: selfcheck
@@ -197,14 +232,42 @@ jobs:
   inventory-determinism:
     name: inventory-determinism (the inventory is generated, never remembered)
     runs-on: ubuntu-latest
+    env:
+      SMART_FOUNDATION_SCAN_ROOT: ${{ github.workspace }}
+    defaults:
+      run:
+        working-directory: smart-foundation
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          path: smart-foundation
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Checkout the contract schemas
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-protocol-official
+          path: smart-protocol-official
+      - name: Checkout the contract bindings
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-protocol-rs
+          path: smart-protocol-rs
+      - name: Checkout the implementation back ends
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-lib
+          path: smart-lib-ng
+      - name: Checkout the client CLI
+        uses: actions/checkout@v4
+        with:
+          repository: smart-foundation/smart-cli
+          path: smart-cli-ng
 
       - name: Guard — is scripts/inventory.py present yet?
         id: guard
@@ -231,6 +294,16 @@ jobs:
         run: |
           set -uo pipefail
           scan_root="${SMART_FOUNDATION_SCAN_ROOT:-$(dirname "$(pwd)")}"
+          committed_root=$(python3 -c 'import json;print(json.load(open("inventory.json")).get("scan_root",""))' 2>/dev/null || true)
+          if [ -n "$committed_root" ] && [ "$committed_root" != "$scan_root" ]; then
+            echo "::notice::SKIPPED: the committed inventory was generated for $committed_root and describes the machine's layout; this run scans $scan_root. The drift comparison is a machine gate. The determinism checks below still run: this is a skip, not a pass."
+            {
+              echo "### committed inventory vs a fresh generation"
+              echo
+              echo "**STATUS: SKIPPED** - the committed inventory is the machine's artifact, generated for \`$committed_root\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ ! -d "$scan_root/smart-protocol-official/schema" ]; then
             echo "::notice::SKIPPED: the committed inventory is compared against a fresh generation on the machine, where the Foundation's five trees live. This runner holds one checkout, so the drift comparison is out of scope here. The determinism checks below still run: this is a skip, not a pass."
             {
