@@ -1,0 +1,457 @@
+# Smart Foundation — CI gates ("Gates everywhere", Phase 5 of the sealed plan).
+#
+# POLICY — read before changing a red build.
+#
+#   * The foundation gate runner REPORTS reality; it never fixes it. A report
+#     with violations is a FAILURE, not a warning. L1 (contract-only coupling),
+#     L6 (one truth, one name), L7 (ship gate), L4 (honesty) and L8 (openness)
+#     breaches are real law breaches and turn the job red.
+#   * scripts/foundation_gate.py exit codes: 0 = clean, 1 = violations found,
+#     2 = inventory.json missing or malformed. BOTH 1 and 2 FAIL the job.
+#     Exit 2 is a HARD FAILURE and it is loud: the gate did not run, which is
+#     never the same as "nothing to report". While inventory.json has not been
+#     generated yet, this job is expected to be RED, not green.
+#   * "Not present yet" (the generator, a law document, a decision receipt)
+#     SKIPS loudly: the step is marked skipped, a ::notice:: / ::warning::
+#     annotation is printed and the job summary says SKIPPED. A skipped gate is
+#     never presented as a passing gate.
+#   * Every step states the exit code it expects. Gate steps collect their exit
+#     code and keep going (continue-on-error) so that all the evidence is
+#     gathered; the final "Enforce" step is what turns the job red.
+#   * No Rust is built here. This box OOMs on workspace builds; the per-crate
+#     Rust gates (fmt, clippy, per-crate test matrix, schema compile, publish
+#     dry-run, install smoke, conformance) live in each artifact repo's CI.
+#
+# Local equivalents: see .github/workflows/README.md
+name: gates
+
+on:
+  push:
+    # The foundation repo's default branch is `master`; `main` is listed so a
+    # rename cannot silently stop the gates from running.
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  foundation-gates:
+    name: foundation-gates (L1, L4, L6, L7, L8)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Foundation self-check (scripts/check-foundation.sh — expect exit 0)
+        id: selfcheck
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "::group::sh scripts/check-foundation.sh (18 checks: entry points, inventory drift, determinism, law coverage, decision receipts)"
+          set +e
+          sh scripts/check-foundation.sh
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "::endgroup::"
+          case "$code" in
+            0)
+              echo "::notice::scripts/check-foundation.sh exited 0 — every self-check passed."
+              ;;
+            1)
+              echo "::error::scripts/check-foundation.sh exited 1 — at least one of the self-checks failed (missing entry point, inventory drift from a fresh generation, non-deterministic generator, missing law mention or missing decision receipt). The failures are listed in the log group above. This is a FAILURE."
+              ;;
+            *)
+              echo "::error::scripts/check-foundation.sh exited $code — expected 0 (all checks passed) or 1 (at least one check failed)."
+              ;;
+          esac
+          exit "$code"
+
+      - name: Foundation gate runner (human-readable — expect exit 0)
+        id: gate_text
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "::group::python3 scripts/foundation_gate.py"
+          set +e
+          python3 scripts/foundation_gate.py
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "::endgroup::"
+          case "$code" in
+            0)
+              echo "::notice::foundation_gate.py exited 0 — no law violated (L1, L4, L6, L7, L8)."
+              ;;
+            1)
+              echo "::error::foundation_gate.py exited 1 — law violations were found (L1 contract-only coupling, L6 one truth one name, L7 ship gate, L4 honesty, L8 openness). Each violation is printed in the log group above with the artifact and the file that proves it. A violation is a FAILURE."
+              ;;
+            2)
+              echo "::error::foundation_gate.py exited 2 — inventory.json is missing or malformed, so the gate could not run. This is a HARD FAILURE, not a skip: the foundation cannot report on reality until scripts/inventory.py has produced a valid inventory.json."
+              ;;
+            *)
+              echo "::error::foundation_gate.py exited $code — expected 0 (no violation), 1 (violations found) or 2 (inventory missing or malformed)."
+              ;;
+          esac
+          exit "$code"
+
+      - name: Foundation gate runner (machine-readable JSON — expect exit 0)
+        id: gate_json
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          python3 scripts/foundation_gate.py --json > foundation-gate-report.json
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if ! python3 -c 'import json; json.load(open("foundation-gate-report.json"))' >/dev/null 2>&1; then
+            printf '{"gate": "foundation-gate", "error": "gate runner emitted no valid JSON (exit %s)"}\n' "$code" > foundation-gate-report.json
+            echo "::warning::foundation_gate.py --json emitted no valid JSON (exit $code); a minimal error report was written to foundation-gate-report.json so the artifact still carries the failure."
+          fi
+          case "$code" in
+            0)
+              echo "::notice::foundation_gate.py --json exited 0 — the machine-readable report is clean."
+              ;;
+            1)
+              echo "::error::foundation_gate.py --json exited 1 — the machine-readable report contains law violations. The full report is uploaded as the foundation-gate-report artifact."
+              ;;
+            2)
+              echo "::error::foundation_gate.py --json exited 2 — inventory.json is missing or malformed; the report carries the error instead of a gate result. This is a HARD FAILURE, not a skip."
+              ;;
+            *)
+              echo "::error::foundation_gate.py --json exited $code — expected 0 (no violation), 1 (violations found) or 2 (inventory missing or malformed)."
+              ;;
+          esac
+          exit "$code"
+
+      - name: Upload foundation gate report (JSON artifact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundation-gate-report
+          path: foundation-gate-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Enforce gate results
+        shell: bash
+        env:
+          SELFCHECK: ${{ steps.selfcheck.outputs.exit_code }}
+          GATE_TEXT: ${{ steps.gate_text.outputs.exit_code }}
+          GATE_JSON: ${{ steps.gate_json.outputs.exit_code }}
+        run: |
+          set -uo pipefail
+          {
+            echo "### foundation-gates"
+            echo
+            echo "| gate | exit code | expected | result |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          report() {
+            name="$1"
+            code="$2"
+            expected="$3"
+            if [ "$code" = "0" ]; then
+              status="PASS"
+            else
+              status="FAIL"
+              failed=1
+            fi
+            echo "| $name | $code | $expected | $status |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$name: exit $code — $status (expected $expected)"
+          }
+          report "scripts/check-foundation.sh" "${SELFCHECK:-?}" "0"
+          report "foundation_gate.py" "${GATE_TEXT:-?}" "0"
+          report "foundation_gate.py --json" "${GATE_JSON:-?}" "0"
+          {
+            echo
+            if [ "$failed" -ne 0 ]; then
+              echo "**STATUS: FAIL** — exit 1 means a law was violated (L1/L6/L7/L4/L8); exit 2 means inventory.json was missing or malformed and the gate could not run."
+            else
+              echo "**STATUS: PASS** — the self-check and the gate runner both exited 0."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::foundation-gates FAILED. Exit 1 = a law was violated (L1 contract-only coupling, L6 one truth one name, L7 ship gate, L4 honesty, L8 openness). Exit 2 = inventory.json missing or malformed, so the gate could not run (a hard failure, not a skip). The gate reports reality; it never fixes it."
+            exit 1
+          fi
+          echo "::notice::foundation-gates PASSED — the self-check and the gate runner both exited 0."
+
+  inventory-determinism:
+    name: inventory-determinism (the inventory is generated, never remembered)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Guard — is scripts/inventory.py present yet?
+        id: guard
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ -f scripts/inventory.py ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::scripts/inventory.py is present — the inventory determinism checks will run."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SKIPPED: scripts/inventory.py is not present yet, so the inventory was never generated twice and nothing was compared. This is a SKIP, not a pass."
+            {
+              echo "### inventory-determinism"
+              echo
+              echo "**STATUS: SKIPPED** — scripts/inventory.py is not present yet. No generation ran and no output was compared. This is a skip, not a pass."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Committed inventory must match a fresh generation (python3 scripts/inventory.py --check — expect exit 0)
+        id: drift
+        if: steps.guard.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "::group::python3 scripts/inventory.py --check"
+          set +e
+          python3 scripts/inventory.py --check
+          code=$?
+          set -e
+          echo "::endgroup::"
+          case "$code" in
+            0)
+              echo "::notice::scripts/inventory.py --check exited 0 — the committed inventory.json matches a fresh generation (no drift)."
+              ;;
+            1)
+              echo "::error::scripts/inventory.py --check exited 1 — inventory.json has drifted from a fresh generation. Run 'python3 scripts/inventory.py' and commit the result."
+              exit 1
+              ;;
+            *)
+              echo "::error::scripts/inventory.py --check exited $code — expected 0 (no drift) or 1 (drift detected); any other code means the checker itself failed."
+              exit "$code"
+              ;;
+          esac
+
+      - name: Two --no-timestamp generations must be byte-identical (expect exit 0)
+        id: determinism
+        if: steps.guard.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -uo pipefail
+          work="$RUNNER_TEMP/inventory-determinism"
+          mkdir -p "$work"
+          echo "::group::run 1: python3 scripts/inventory.py --no-timestamp"
+          set +e
+          python3 scripts/inventory.py --no-timestamp
+          code1=$?
+          set -e
+          echo "::endgroup::"
+          if [ "$code1" -ne 0 ]; then
+            echo "::error::python3 scripts/inventory.py --no-timestamp exited $code1 on the first run — expected 0."
+            exit "$code1"
+          fi
+          if [ ! -f inventory.json ]; then
+            echo "::error::the generator exited 0 but inventory.json was not written — there is nothing to compare, so determinism is unverified."
+            exit 1
+          fi
+          cp inventory.json "$work/run1.json"
+          echo "::group::run 2: python3 scripts/inventory.py --no-timestamp"
+          set +e
+          python3 scripts/inventory.py --no-timestamp
+          code2=$?
+          set -e
+          echo "::endgroup::"
+          if [ "$code2" -ne 0 ]; then
+            echo "::error::python3 scripts/inventory.py --no-timestamp exited $code2 on the second run — expected 0."
+            exit "$code2"
+          fi
+          cp inventory.json "$work/run2.json"
+          if cmp -s "$work/run1.json" "$work/run2.json"; then
+            echo "::notice::two --no-timestamp generations are byte-identical — the inventory is deterministic."
+          else
+            echo "::error::inventory generation is NOT deterministic: two runs of 'python3 scripts/inventory.py --no-timestamp' produced different bytes. The diff follows."
+            diff -u "$work/run1.json" "$work/run2.json" || true
+            exit 1
+          fi
+
+      - name: Report job status
+        if: always()
+        shell: bash
+        env:
+          PRESENT: ${{ steps.guard.outputs.present }}
+          DRIFT: ${{ steps.drift.outcome }}
+          DETERMINISM: ${{ steps.determinism.outcome }}
+        run: |
+          set -uo pipefail
+          if [ "$PRESENT" != "true" ]; then
+            echo "inventory-determinism: SKIPPED — scripts/inventory.py is not present yet. Not a pass."
+            exit 0
+          fi
+          {
+            echo "| check | result |"
+            echo "|---|---|"
+            echo "| inventory.json matches a fresh generation (--check) | $DRIFT |"
+            echo "| two --no-timestamp generations are byte-identical | $DETERMINISM |"
+            echo
+            if [ "$DRIFT" = "success" ] && [ "$DETERMINISM" = "success" ]; then
+              echo "**STATUS: PASS** — the inventory is reproducible and committed without drift."
+            else
+              echo "**STATUS: FAIL** — the inventory drifted or is not reproducible."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  law-coverage:
+    name: law-coverage (L1..L8 are written down and receipted)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Guard — are the law documents present yet?
+        id: guard
+        shell: bash
+        run: |
+          set -uo pipefail
+          missing=""
+          [ -f LAWS.md ] || missing="$missing LAWS.md"
+          [ -f GATES.md ] || missing="$missing GATES.md"
+          if [ -n "$missing" ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SKIPPED: missing law document(s):$missing — no law mention was verified. This is a SKIP, not a pass."
+            {
+              echo "### law-coverage"
+              echo
+              echo "**STATUS: SKIPPED** — missing:$missing. No law mention and no decision receipt was verified. This is a skip, not a pass."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::LAWS.md and GATES.md are present — law coverage will be verified."
+          fi
+
+      - name: Every law L1..L8 must appear in LAWS.md and GATES.md (expect exit 0)
+        id: laws
+        if: steps.guard.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import re
+          import sys
+
+          laws = ["L%d" % index for index in range(1, 9)]
+          missing = []
+          for path in ("LAWS.md", "GATES.md"):
+              text = open(path, encoding="utf-8").read()
+              for law in laws:
+                  pattern = r"(?<![0-9A-Za-z])" + law + r"(?![0-9A-Za-z\u2013\u2014-])"
+                  if not re.search(pattern, text):
+                      missing.append("%s never mentions %s" % (path, law))
+          if missing:
+              print("\n".join(missing))
+              print("law-coverage FAILED: a law that is not written down is a law that cannot be enforced.")
+              sys.exit(1)
+          print("LAWS.md and GATES.md mention every law L1..L8.")
+          PY
+          code=$?
+          if [ "$code" -eq 0 ]; then
+            echo "::notice::LAWS.md and GATES.md mention every law L1..L8 — every law is stated and mapped to a gate."
+          else
+            echo "::error::LAWS.md and GATES.md do not cover every law L1..L8 (see the list above). A law without a written rule and a gate is a preference, not a law."
+          fi
+          exit "$code"
+
+      - name: decisions/ must hold a receipt for decision 0001..0005 (expect exit 0)
+        id: decisions
+        if: steps.guard.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ ! -d decisions ]; then
+            echo "::warning::SKIPPED: decisions/ is not present yet, so no decision receipt was verified. This is a SKIP, not a pass."
+            echo "**decision receipts: SKIPPED** — decisions/ is not present yet. Not a pass." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          missing=""
+          malformed=""
+          for number in 0001 0002 0003 0004 0005; do
+            receipt=""
+            for candidate in decisions/$number-*.md; do
+              if [ -f "$candidate" ]; then
+                receipt="$candidate"
+                break
+              fi
+            done
+            if [ -z "$receipt" ]; then
+              missing="$missing $number"
+              echo "::warning::SKIPPED: no receipt for decision $number yet (expected decisions/$number-*.md) — that decision is not covered yet. This is a SKIP, not a pass."
+              continue
+            fi
+            heading=$(awk 'NF { print; exit }' "$receipt")
+            case "$heading" in
+              "# "*)
+                echo "::notice::decision $number has a receipt: $receipt"
+                ;;
+              *)
+                malformed="$malformed $receipt"
+                echo "::error::decision receipt $receipt does not open with a '# ' heading."
+                ;;
+            esac
+          done
+          if [ -n "$malformed" ]; then
+            echo "::error::law-coverage FAILED — malformed decision receipt(s):$malformed"
+            exit 1
+          fi
+          if [ -n "$missing" ]; then
+            echo "**decision receipts: PARTIAL** — no receipt yet for:$missing. Not a pass; the receipts above are the only ones verified." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "**decision receipts: PASS** — decisions 0001..0005 all have a receipt." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report job status
+        if: always()
+        shell: bash
+        env:
+          PRESENT: ${{ steps.guard.outputs.present }}
+          LAWS: ${{ steps.laws.outcome }}
+          DECISIONS: ${{ steps.decisions.outcome }}
+        run: |
+          set -uo pipefail
+          if [ "$PRESENT" != "true" ]; then
+            echo "law-coverage: SKIPPED — the law documents are not present yet. Not a pass."
+            exit 0
+          fi
+          {
+            echo "| check | result |"
+            echo "|---|---|"
+            echo "| every law L1..L8 appears in LAWS.md and GATES.md | $LAWS |"
+            echo "| decisions/ holds a receipt for 0001..0005 | $DECISIONS |"
+            echo
+            if [ "$LAWS" = "success" ]; then
+              echo "**STATUS: laws PASS, receipts $DECISIONS** — read the receipt lines above for any decision that is still SKIPPED."
+            else
+              echo "**STATUS: FAIL** — a law is not covered by LAWS.md/GATES.md, or a receipt is malformed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
