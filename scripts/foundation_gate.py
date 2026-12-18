@@ -51,6 +51,23 @@ DEFAULT_INVENTORY = os.path.join(REPO, "inventory.json")
 SKIP_DIRS = {".git", "target", ".opencode", "backups", "BACKUPS_NOT_TO_TOUCHED",
              "node_modules", ".venv", "__pycache__", ".kilo", "dist"}
 SCHEMA_DIRS = {"schema", "schemas"}
+
+# The Foundation's own trees. Contract trees and crates outside these are
+# other people's business; this gate does not police them, and the published
+# inventory must never name them.
+KNOWN_TREES = (
+    "smart-protocol-official",
+    "smart-protocol-rs",
+    "smart-lib-ng",
+    "smart-cli-ng",
+    "smart-foundation",
+)
+
+
+def in_scope(path):
+    """True when the path lives under one of the Foundation's known trees."""
+    parts = os.path.abspath(path).split(os.sep)
+    return any(part in KNOWN_TREES for part in parts)
 IMPL_NAMES = {"smart-lib", "smart-lib-ng"}
 FROZEN_KEYS = ("frozen", "is_frozen", "frozen_superseded", "superseded",
                "superseded_by", "replaced_by", "archived")
@@ -204,9 +221,15 @@ def scan_tree(root):
     """One walk: contract trees, git repositories and Cargo manifests."""
     trees, repos, manifests = [], [], []
     for dirpath, dirnames, filenames in os.walk(root):
+        if dirpath == root:
+            # Only the Foundation's known trees are in scope. The scan root
+            # holds other, private trees; naming them in a published artifact
+            # is exactly what this gate exists to prevent.
+            dirnames[:] = [d for d in sorted(dirnames) if d in KNOWN_TREES]
+        else:
+            dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
         if ".git" in dirnames or ".git" in filenames:
             repos.append(dirpath)
-        dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
         if os.path.basename(dirpath) in SCHEMA_DIRS:
             schemas = sorted(name for name in filenames if name.endswith(".capnp"))
             if schemas:
@@ -286,8 +309,12 @@ def canonical_tree(trees, inventory):
 
 def check_l6(trees, packages, canonical, frozen, report):
     frozen = set(frozen)
+    outside = 0
     for tree in trees:
         if canonical and os.path.normpath(tree["path"]) == os.path.normpath(canonical):
+            continue
+        if not in_scope(tree["path"]):
+            outside += 1
             continue
         repo = find_repo(tree["path"], os.path.dirname(tree["path"]))
         if tree["path"] in frozen or (repo and repo in frozen):
@@ -296,8 +323,13 @@ def check_l6(trees, packages, canonical, frozen, report):
         else:
             add(report, "violations", "L6", tree["path"], tree["first"],
                 "contract tree is not canonical and is not recorded as frozen/superseded")
+    if outside:
+        add(report, "findings", "L6", "org root", "",
+            "%d contract trees outside the Foundation's known trees are out of scope and are not named here" % outside)
     by_name = {}
     for package in packages:
+        if not in_scope(package["path"]):
+            continue
         by_name.setdefault(package["name"], []).append(package)
     for name, entries in sorted(by_name.items()):
         if len(entries) > 1:

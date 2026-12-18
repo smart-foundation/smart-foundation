@@ -147,8 +147,15 @@ def scan_root_tree(root):
     every level and every list is sorted, so the result is stable.
     """
     trees, manifests = [], []
+    known = {name for name, _, _ in KNOWN_TREES}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
+        if dirpath == root:
+            # Only the known Smart Foundation trees are inventoried. The scan
+            # root holds other, private trees that this public artifact must
+            # never name.
+            dirnames[:] = [d for d in sorted(dirnames) if d in known]
+        else:
+            dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
         if os.path.basename(dirpath) in SCHEMA_DIRS:
             schemas = sorted(name for name in filenames if name.endswith(".capnp"))
             if schemas:
