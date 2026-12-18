@@ -34,6 +34,13 @@ bad() {
   printf 'FAIL: %s\n' "$1" >&2
 }
 
+SKIPPED=0
+
+skip() {
+  SKIPPED=$((SKIPPED + 1))
+  printf 'SKIP: %s (%s)\n' "$1" "${2:-no reason given}" >&2
+}
+
 TMPBASE=${TMPDIR:-/tmp}
 OUT=$(mktemp "$TMPBASE/smart-foundation-check.XXXXXX") || {
   printf 'FAIL: cannot create a temporary file\n' >&2
@@ -95,8 +102,18 @@ if [ -f inventory.json ] && [ -f scripts/inventory.py ]; then
   }
   trap 'restore_inventory' EXIT
 
-  run_check "scripts/inventory.py --check does not report drift" \
-    python3 scripts/inventory.py --check
+  # The drift comparison needs the Foundation's trees to be present next to
+  # this repository. Where they are not (a CI runner that checks out only
+  # this repository), the drift check is a SKIP with its reason stated, and
+  # the determinism checks below still run.
+  SCAN_ROOT="${SMART_FOUNDATION_SCAN_ROOT:-$(dirname "$(pwd)")}"
+  if [ -d "$SCAN_ROOT/smart-protocol-official/schema" ]; then
+    run_check "scripts/inventory.py --check does not report drift" \
+      python3 scripts/inventory.py --check
+  else
+    skip "scripts/inventory.py --check does not report drift" \
+      "the Foundation's trees are not present at $SCAN_ROOT (machine gate, runs on the machine)"
+  fi
 
   run_check "scripts/inventory.py runs" \
     python3 scripts/inventory.py
@@ -114,6 +131,9 @@ if [ -f inventory.json ] && [ -f scripts/inventory.py ]; then
 
   if cmp -s "$SNAP" "$GEN1"; then
     ok
+  elif [ ! -d "$SCAN_ROOT/smart-protocol-official/schema" ]; then
+    skip "inventory.json has drifted from a fresh generation" \
+      "the Foundation's trees are not present at $SCAN_ROOT (machine gate, runs on the machine)"
   else
     bad "inventory.json has drifted from a fresh generation"
   fi
@@ -181,9 +201,13 @@ done
 
 # --- summary ---------------------------------------------------------------
 
-TOTAL=$((PASSED + FAILED))
+TOTAL=$((PASSED + FAILED + SKIPPED))
 if [ "$FAILED" -eq 0 ]; then
-  printf 'smart-foundation self-check: PASS (%d checks)\n' "$PASSED"
+  if [ "$SKIPPED" -gt 0 ]; then
+    printf 'smart-foundation self-check: PASS (%d checks, %d skipped)\n' "$PASSED" "$SKIPPED"
+  else
+    printf 'smart-foundation self-check: PASS (%d checks)\n' "$PASSED"
+  fi
   exit 0
 fi
 printf 'smart-foundation self-check: FAIL (%d of %d checks failed)\n' \

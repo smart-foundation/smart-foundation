@@ -230,6 +230,16 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          scan_root="${SMART_FOUNDATION_SCAN_ROOT:-$(dirname "$(pwd)")}"
+          if [ ! -d "$scan_root/smart-protocol-official/schema" ]; then
+            echo "::notice::SKIPPED: the committed inventory is compared against a fresh generation on the machine, where the Foundation's five trees live. This runner holds one checkout, so the drift comparison is out of scope here. The determinism checks below still run: this is a skip, not a pass."
+            {
+              echo "### committed inventory vs a fresh generation"
+              echo
+              echo "**STATUS: SKIPPED** - the Foundation's trees are not present at \`$scan_root\`, so the drift comparison is a machine gate. Determinism is still checked below."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "::group::python3 scripts/inventory.py --check"
           set +e
           python3 scripts/inventory.py --check

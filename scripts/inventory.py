@@ -71,7 +71,9 @@ except ModuleNotFoundError:  # python < 3.11
 
 SCRIPT = os.path.abspath(__file__)
 REPO = os.path.dirname(os.path.dirname(SCRIPT))
-SCAN_ROOT = os.path.dirname(REPO)
+# Where the Foundation's trees live. Defaults to the repository's parent
+# directory; a checkout that arranges the trees elsewhere (CI) points here.
+SCAN_ROOT = os.environ.get("SMART_FOUNDATION_SCAN_ROOT") or os.path.dirname(REPO)
 OUTPUT = os.path.join(REPO, "inventory.json")
 
 # Same skip set and schema directory names as scripts/foundation_gate.py,
