@@ -75,16 +75,36 @@ jobs:
         with:
           repository: smart-foundation/smart-protocol-rs
           path: smart-protocol-rs
-      - name: Checkout the implementation back ends
+      # The two implementation trees are private by design, and a workflow's
+      # GITHUB_TOKEN cannot read another private repository of the org. The
+      # checkout therefore fails on the public runner, and on 18 Dec 2026 that
+      # failure turned the whole gate red even though the gate itself is
+      # green on the machine. A tree that is not present is a SKIP with its
+      # reason stated, never a silent pass and never a fake failure.
+      - name: "Checkout the implementation back ends (private: may be absent)"
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           repository: smart-foundation/smart-lib
           path: smart-lib-ng
-      - name: Checkout the client CLI
+      - name: "Checkout the client CLI (private: may be absent)"
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           repository: smart-foundation/smart-cli
           path: smart-cli-ng
+
+      - name: Say which trees this runner actually holds
+        shell: bash
+        run: |
+          set -uo pipefail
+          for tree in smart-protocol-official smart-protocol-rs smart-lib-ng smart-cli-ng smart-foundation; do
+            if [ -d "$SMART_FOUNDATION_SCAN_ROOT/$tree" ]; then
+              echo "::notice::tree present: $tree"
+            else
+              echo "::warning::tree absent on this runner: $tree — the gate covers only the trees it can read. This is a SKIP for that tree, not a pass and not a failure."
+            fi
+          done
 
       - name: Generate the inventory for this runner (the committed one is the machine's)
         run: python3 scripts/inventory.py
@@ -258,12 +278,17 @@ jobs:
         with:
           repository: smart-foundation/smart-protocol-rs
           path: smart-protocol-rs
-      - name: Checkout the implementation back ends
+      # Same private-tree rule as the foundation-gates job: a tree this runner
+      # cannot read is absent, and the determinism check runs on the trees it
+      # does hold. It never counts an absent tree as a pass.
+      - name: "Checkout the implementation back ends (private: may be absent)"
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           repository: smart-foundation/smart-lib
           path: smart-lib-ng
-      - name: Checkout the client CLI
+      - name: "Checkout the client CLI (private: may be absent)"
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           repository: smart-foundation/smart-cli
