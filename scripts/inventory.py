@@ -96,6 +96,27 @@ KNOWN_TREES = (
     ("smart-foundation", "conformance suite", "conformance"),
 )
 
+# A tree is PRESENT only when it holds its marker file. A directory that
+# exists but is empty is not a tree: a failed checkout leaves exactly that
+# behind, and on 19 Dec 2026 that empty directory was reported as "tree
+# present" while the gate covered nothing. The marker is the file that proves
+# the tree was really fetched.
+TREE_MARKERS = {
+    "smart-protocol-official": "schema/abi.capnp",
+    "smart-protocol-rs": "Cargo.toml",
+    "smart-lib-ng": "Cargo.toml",
+    "smart-cli-ng": "Cargo.toml",
+    "smart-foundation": "scripts/foundation_gate.py",
+}
+
+
+def tree_present(tree_name):
+    """True when the tree holds its marker file (not merely a directory)."""
+    marker = TREE_MARKERS.get(tree_name)
+    if marker is None:
+        return os.path.isdir(os.path.join(SCAN_ROOT, tree_name))
+    return os.path.isfile(os.path.join(SCAN_ROOT, tree_name, marker))
+
 
 def parse_manifest(path):
     """Return {name, publish, license, deps[]} for one Cargo.toml."""
@@ -207,7 +228,7 @@ def artifact_record(tree_name, role, subdir):
     record = {
         "name": tree_name,
         "path": path,
-        "exists": os.path.isdir(path),
+        "exists": tree_present(tree_name),
         "role": role,
         "manifest": manifest_path if manifest else None,
         "manifest_publish": manifest_publish,

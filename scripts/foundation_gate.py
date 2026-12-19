@@ -186,7 +186,12 @@ def trees_of(inventory):
 def artifact_view(record):
     path = pick(record, "path", "root", "dir", "location", "crate_path", "abs_path")
     ready = record.get("publish_ready", record.get("publishable", record.get("publish")))
-    return {"path": os.path.normpath(path) if isinstance(path, str) else None,
+    # "exists" is the inventory's own statement that the tree was really
+    # fetched (its marker file is there). A tree that is absent is a recorded
+    # absence, not an artifact that went missing behind the gate's back.
+    exists = record.get("exists")
+    return {"exists": True if exists is None else truthy(exists),
+            "path": os.path.normpath(path) if isinstance(path, str) else None,
             "crate_name": pick(record, "crate_name", "name", "package", "package_name"),
             "role": pick(record, "role", "kind", "artifact_role", "type", default=""),
             "publish_ready": truthy(ready),
@@ -464,6 +469,11 @@ def check_l4(artifacts, packages, root_total, trees, canonical, inventory, repor
             add(report, "violations", "L4", DEFAULT_INVENTORY, DEFAULT_INVENTORY,
                 "inventory summary %r=%d disagrees with the freshly computed %d" % (key, value, fresh))
     for artifact in artifacts:
+        # A tree the inventory records as absent is a recorded absence: this
+        # runner could not read it, and saying so is honest. Only an artifact
+        # the inventory claims exists but that is missing from disk is a lie.
+        if not artifact.get("exists", True):
+            continue
         if artifact["path"] and not os.path.exists(artifact["path"]):
             add(report, "violations", "L4", artifact["path"], artifact["path"],
                 "inventory lists an artifact that is not on disk")

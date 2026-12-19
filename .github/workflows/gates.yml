@@ -94,17 +94,30 @@ jobs:
           repository: smart-foundation/smart-cli
           path: smart-cli-ng
 
+      # Which trees did this runner ACTUALLY read? A failed checkout leaves an
+      # empty directory behind, so the test is the tree's marker file, never
+      # the directory's existence. The answer decides the words in the summary:
+      # a run that covered fewer than five trees says PARTIAL, never PASS.
       - name: Say which trees this runner actually holds
+        id: coverage
         shell: bash
         run: |
           set -uo pipefail
+          absent=""
           for tree in smart-protocol-official smart-protocol-rs smart-lib-ng smart-cli-ng smart-foundation; do
-            if [ -d "$SMART_FOUNDATION_SCAN_ROOT/$tree" ]; then
-              echo "::notice::tree present: $tree"
+            case "$tree" in
+              smart-protocol-official) marker="schema/abi.capnp" ;;
+              smart-foundation) marker="scripts/foundation_gate.py" ;;
+              *) marker="Cargo.toml" ;;
+            esac
+            if [ -f "$SMART_FOUNDATION_SCAN_ROOT/$tree/$marker" ]; then
+              echo "::notice::tree present: $tree (marker $marker)"
             else
               echo "::warning::tree absent on this runner: $tree — the gate covers only the trees it can read. This is a SKIP for that tree, not a pass and not a failure."
+              absent="${absent}${absent:+, }$tree"
             fi
           done
+          echo "absent=$absent" >> "$GITHUB_OUTPUT"
 
       - name: Generate the inventory for this runner (the committed one is the machine's)
         run: python3 scripts/inventory.py
@@ -210,6 +223,7 @@ jobs:
           SELFCHECK: ${{ steps.selfcheck.outputs.exit_code }}
           GATE_TEXT: ${{ steps.gate_text.outputs.exit_code }}
           GATE_JSON: ${{ steps.gate_json.outputs.exit_code }}
+          ABSENT: ${{ steps.coverage.outputs.absent }}
         run: |
           set -uo pipefail
           {
@@ -235,19 +249,31 @@ jobs:
           report "scripts/check-foundation.sh" "${SELFCHECK:-?}" "0"
           report "foundation_gate.py" "${GATE_TEXT:-?}" "0"
           report "foundation_gate.py --json" "${GATE_JSON:-?}" "0"
-          {
-            echo
-            if [ "$failed" -ne 0 ]; then
-              echo "**STATUS: FAIL** — exit 1 means a law was violated (L1/L6/L7/L4/L8); exit 2 means inventory.json was missing or malformed and the gate could not run."
-            else
-              echo "**STATUS: PASS** — the self-check and the gate runner both exited 0."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${ABSENT:-}" ]; then
+            {
+              echo
+              echo "**STATUS: PARTIAL** — the gate ran clean over the trees this runner could read, and skipped: ${ABSENT}. A PARTIAL run is never gate evidence for the skipped trees; the machine run over all five trees is the only full PASS."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::foundation-gates PARTIAL — skipped trees: ${ABSENT}. The exit code is 0 because nothing was violated; the claim is narrower than a full PASS."
+          else
+            {
+              echo
+              if [ "$failed" -ne 0 ]; then
+                echo "**STATUS: FAIL** — exit 1 means a law was violated (L1/L6/L7/L4/L8); exit 2 means inventory.json was missing or malformed and the gate could not run."
+              else
+                echo "**STATUS: PASS** — all five trees were read, the self-check and the gate runner both exited 0."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "$failed" -ne 0 ]; then
             echo "::error::foundation-gates FAILED. Exit 1 = a law was violated (L1 contract-only coupling, L6 one truth one name, L7 ship gate, L4 honesty, L8 openness). Exit 2 = inventory.json missing or malformed, so the gate could not run (a hard failure, not a skip). The gate reports reality; it never fixes it."
             exit 1
           fi
-          echo "::notice::foundation-gates PASSED — the self-check and the gate runner both exited 0."
+          if [ -n "${ABSENT:-}" ]; then
+            echo "::notice::foundation-gates PARTIAL — every gate that ran exited 0; the skipped trees are: ${ABSENT}."
+          else
+            echo "::notice::foundation-gates PASSED — the self-check and the gate runner both exited 0 over all five trees."
+          fi
 
   inventory-determinism:
     name: inventory-determinism (the inventory is generated, never remembered)
@@ -293,6 +319,29 @@ jobs:
         with:
           repository: smart-foundation/smart-cli
           path: smart-cli-ng
+
+      # Same rule as the foundation-gates job: the marker file, not the
+      # directory, decides whether a tree was really read.
+      - name: Say which trees this runner actually holds
+        id: coverage
+        shell: bash
+        run: |
+          set -uo pipefail
+          absent=""
+          for tree in smart-protocol-official smart-protocol-rs smart-lib-ng smart-cli-ng smart-foundation; do
+            case "$tree" in
+              smart-protocol-official) marker="schema/abi.capnp" ;;
+              smart-foundation) marker="scripts/foundation_gate.py" ;;
+              *) marker="Cargo.toml" ;;
+            esac
+            if [ -f "$SMART_FOUNDATION_SCAN_ROOT/$tree/$marker" ]; then
+              echo "::notice::tree present: $tree (marker $marker)"
+            else
+              echo "::warning::tree absent on this runner: $tree — this job covers only the trees it can read. This is a SKIP for that tree, not a pass and not a failure."
+              absent="${absent}${absent:+, }$tree"
+            fi
+          done
+          echo "absent=$absent" >> "$GITHUB_OUTPUT"
 
       - name: Guard — is scripts/inventory.py present yet?
         id: guard
@@ -407,6 +456,7 @@ jobs:
           PRESENT: ${{ steps.guard.outputs.present }}
           DRIFT: ${{ steps.drift.outcome }}
           DETERMINISM: ${{ steps.determinism.outcome }}
+          ABSENT: ${{ steps.coverage.outputs.absent }}
         run: |
           set -uo pipefail
           if [ "$PRESENT" != "true" ]; then
@@ -419,8 +469,10 @@ jobs:
             echo "| inventory.json matches a fresh generation (--check) | $DRIFT |"
             echo "| two --no-timestamp generations are byte-identical | $DETERMINISM |"
             echo
-            if [ "$DRIFT" = "success" ] && [ "$DETERMINISM" = "success" ]; then
-              echo "**STATUS: PASS** — the inventory is reproducible and committed without drift."
+            if [ -n "${ABSENT:-}" ]; then
+              echo "**STATUS: PARTIAL** — the checks that ran passed over the trees this runner could read; skipped trees: ${ABSENT}. A PARTIAL run is not gate evidence for the skipped trees. The machine run over all five trees is the only full PASS."
+            elif [ "$DRIFT" = "success" ] && [ "$DETERMINISM" = "success" ]; then
+              echo "**STATUS: PASS** — all five trees were read, the inventory is reproducible and committed without drift."
             else
               echo "**STATUS: FAIL** — the inventory drifted or is not reproducible."
             fi
