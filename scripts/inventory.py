@@ -49,6 +49,17 @@ DETERMINISM
     lists throughout, so two runs over an unchanged tree are
     byte-identical.
 
+PATHS IN THE COMMITTED ARTIFACT
+    Every path written to inventory.json is relative to the scan root
+    (for example "smart-protocol-rs/Cargo.toml"), and "scan_root" itself
+    is "." -- the marker meaning this repository's parent directory,
+    where the trees live. No absolute machine path is ever written: the
+    committed artifact is public and must not name one person's machine.
+    scripts/foundation_gate.py resolves these relative paths against
+    the scan root before touching the disk, and both scripts mean the
+    same thing by ".". A SMART_FOUNDATION_SCAN_ROOT override still
+    controls where this generator walks locally; it is never written.
+
 USAGE
     python3 scripts/inventory.py              regenerate inventory.json
     python3 scripts/inventory.py --check      report drift, write nothing
@@ -84,7 +95,19 @@ SKIP_DIRS = {".git", "target", ".opencode", "backups", "BACKUPS_NOT_TO_TOUCHED",
 SCHEMA_DIRS = {"schema", "schemas"}
 KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
 
+
+def rel_to_scan_root(path):
+    """Path relative to the scan root, for the committed artifact.
+
+    The scan root itself is "."; anything under it is "tree/sub/path".
+    Absolute paths are only ever used locally, to walk and to parse.
+    """
+    relative = os.path.relpath(os.path.abspath(path), os.path.abspath(SCAN_ROOT))
+    return relative if relative != "." else "."
+
+
 CANONICAL_TREE = os.path.join(SCAN_ROOT, "smart-protocol-official", "schema")
+CANONICAL_TREE_REL = rel_to_scan_root(CANONICAL_TREE)
 
 # The five known trees: (directory name under the scan root, role,
 # artifact subdirectory or None for the tree root).
@@ -182,9 +205,10 @@ def scan_root_tree(root):
         if os.path.basename(dirpath) in SCHEMA_DIRS:
             schemas = sorted(name for name in filenames if name.endswith(".capnp"))
             if schemas:
-                trees.append({"path": dirpath, "schemas": len(schemas)})
+                trees.append({"path": rel_to_scan_root(dirpath),
+                              "schemas": len(schemas)})
         if "Cargo.toml" in filenames:
-            manifests.append(os.path.join(dirpath, "Cargo.toml"))
+            manifests.append(rel_to_scan_root(os.path.join(dirpath, "Cargo.toml")))
     trees.sort(key=lambda tree: tree["path"])
     manifests.sort()
     return trees, manifests
@@ -227,17 +251,17 @@ def artifact_record(tree_name, role, subdir):
         and conformance not in ("", "unknown"))
     record = {
         "name": tree_name,
-        "path": path,
+        "path": rel_to_scan_root(path),
         "exists": tree_present(tree_name),
         "role": role,
-        "manifest": manifest_path if manifest else None,
+        "manifest": rel_to_scan_root(manifest_path) if manifest else None,
         "manifest_publish": manifest_publish,
         "license": manifest["license"] if manifest else None,
         "license_file": "LICENSE" if os.path.isfile(
             os.path.join(tree_root, "LICENSE")) else None,
         "dependencies": manifest["deps"] if manifest else [],
         "has_tests": tests,
-        "install_path": install_path,
+        "install_path": rel_to_scan_root(install_path) if install_path else None,
         "conformance": conformance,
         "publish_ready": publish_ready,
     }
@@ -251,7 +275,9 @@ def duplicate_registry(packages):
     by_name = {}
     for package in packages:
         by_name.setdefault(package["name"], []).append(package["path"])
-    known_roots = [os.path.join(SCAN_ROOT, name) for name, _, _ in KNOWN_TREES]
+    # Package paths here are scan-root-relative (see scan_root_tree), so
+    # the known roots are the bare tree names, not absolute joins.
+    known_roots = [name for name, _, _ in KNOWN_TREES]
 
     def under_known(path):
         return any(path == root or path.startswith(root + os.sep)
@@ -283,7 +309,8 @@ def build_inventory(no_timestamp):
     trees, manifests = scan_root_tree(SCAN_ROOT)
     packages = []
     for manifest_path in manifests:
-        parsed = parse_manifest(manifest_path)
+        # manifest_path is scan-root-relative; resolve it locally to parse.
+        parsed = parse_manifest(os.path.join(SCAN_ROOT, manifest_path))
         if parsed["name"]:
             packages.append({"name": parsed["name"],
                              "path": os.path.dirname(manifest_path),
@@ -291,7 +318,7 @@ def build_inventory(no_timestamp):
     canonical_count = 0
     contract_trees = []
     for tree in trees:
-        is_canonical = tree["path"] == CANONICAL_TREE
+        is_canonical = tree["path"] == CANONICAL_TREE_REL
         if is_canonical:
             canonical_count = tree["schemas"]
         contract_trees.append({
@@ -299,10 +326,13 @@ def build_inventory(no_timestamp):
             "schemas": tree["schemas"],
             "canonical": is_canonical,
             "state": "canonical" if is_canonical else "superseded",
-            "successor": None if is_canonical else CANONICAL_TREE,
+            "successor": None if is_canonical else CANONICAL_TREE_REL,
         })
     data = {
-        "scan_root": SCAN_ROOT,
+        # "." is the stable marker for this repository's parent directory,
+        # where the trees live. The absolute scan root is machine state
+        # and is never committed.
+        "scan_root": ".",
         "scope": {
             "known_trees": [name for name, _, _ in KNOWN_TREES],
             "note": ("Detailed artifact records cover the known trees. "

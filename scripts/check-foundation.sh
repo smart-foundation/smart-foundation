@@ -108,6 +108,18 @@ if [ -f inventory.json ] && [ -f scripts/inventory.py ]; then
   # the determinism checks below still run.
   SCAN_ROOT="${SMART_FOUNDATION_SCAN_ROOT:-$(dirname "$(pwd)")}"
   COMMITTED_ROOT=$(python3 -c 'import json;print(json.load(open("inventory.json")).get("scan_root",""))' 2>/dev/null || true)
+  # The committed scan_root is the stable marker "." (this repository's
+  # parent directory, where the trees live) -- the same meaning both
+  # Python scripts use. Resolve it (and any other relative value,
+  # taken relative to that parent) before comparing, so the drift
+  # check still runs on this machine instead of being skipped. An
+  # absolute value from an older inventory is compared as written.
+  case "$COMMITTED_ROOT" in
+    ".") COMMITTED_ROOT=$(dirname "$(pwd)") ;;
+    "") ;;
+    /*) ;;
+    *) COMMITTED_ROOT="$(dirname "$(pwd)")/$COMMITTED_ROOT" ;;
+  esac
   if [ -n "$COMMITTED_ROOT" ] && [ "$COMMITTED_ROOT" != "$SCAN_ROOT" ]; then
     skip "scripts/inventory.py --check does not report drift" \
       "the committed inventory was generated for $COMMITTED_ROOT; this run scans $SCAN_ROOT (machine artifact)"

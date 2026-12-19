@@ -25,6 +25,19 @@ WHAT IT CHECKS
     L8 openness               -- no tracked schema file deleted against HEAD
                                 (the freeze policy forbids silent divergence).
 
+PATHS IN inventory.json
+    Every path in the committed inventory is relative to the scan root,
+    and "scan_root" is "." -- the marker meaning this repository's
+    parent directory, where the trees live (the same meaning
+    scripts/inventory.py writes). This gate resolves each relative
+    path against that scan root before touching the disk: an artifact
+    or manifest that does not resolve is reported (a violation in L4,
+    unverified in L1), never ignored. Absolute paths in an older
+    inventory are still honoured as written. As in inventory.py,
+    SMART_FOUNDATION_SCAN_ROOT, when set, overrides the scan root
+    locally (for a checkout arranged elsewhere, as in CI); it is
+    machine state and is never written to the artifact.
+
 USAGE / CI
     python3 scripts/foundation_gate.py [--json] [--inventory PATH]
     Gate on the exit code: 0 = no law violated, 1 = violations (each listed
@@ -62,6 +75,32 @@ KNOWN_TREES = (
     "smart-cli-ng",
     "smart-foundation",
 )
+
+
+def resolve_scan_root(raw):
+    """Absolute scan root for an inventory "scan_root" value.
+
+    "." (and a missing value) means this repository's parent directory.
+    Any other relative value is taken relative to that same parent.
+    An absolute value (an older inventory) is honoured as written.
+    SMART_FOUNDATION_SCAN_ROOT, when set, wins over all of these,
+    exactly as it does in scripts/inventory.py.
+    """
+    override = os.environ.get("SMART_FOUNDATION_SCAN_ROOT")
+    if override:
+        return os.path.abspath(override)
+    if raw is None or raw == ".":
+        return os.path.dirname(REPO)
+    if os.path.isabs(raw):
+        return os.path.normpath(raw)
+    return os.path.normpath(os.path.join(os.path.dirname(REPO), raw))
+
+
+def resolve_inventory_path(path, scan_root):
+    """Resolve one inventory path against the scan root (absolute out)."""
+    if os.path.isabs(path):
+        return os.path.normpath(path)
+    return os.path.normpath(os.path.join(scan_root, path))
 
 
 def in_scope(path):
@@ -183,27 +222,40 @@ def trees_of(inventory):
     return []
 
 
-def artifact_view(record):
+def artifact_view(record, scan_root=None):
+    # Inventory paths are scan-root-relative; resolve them once, here, so
+    # every check below (L1 manifest lookup, L4 existence, L7 report)
+    # touches the disk at the resolved place -- and a path that does not
+    # resolve there is reported by those checks, not silently dropped.
+    base = scan_root or os.path.dirname(REPO)
     path = pick(record, "path", "root", "dir", "location", "crate_path", "abs_path")
+    install = pick(record, "install_path", "install", "install_command",
+                   "install_paths", "install_doc")
     ready = record.get("publish_ready", record.get("publishable", record.get("publish")))
     # "exists" is the inventory's own statement that the tree was really
     # fetched (its marker file is there). A tree that is absent is a recorded
     # absence, not an artifact that went missing behind the gate's back.
     exists = record.get("exists")
     return {"exists": True if exists is None else truthy(exists),
-            "path": os.path.normpath(path) if isinstance(path, str) else None,
+            "path": resolve_inventory_path(path, base) if isinstance(path, str) else None,
             "crate_name": pick(record, "crate_name", "name", "package", "package_name"),
             "role": pick(record, "role", "kind", "artifact_role", "type", default=""),
             "publish_ready": truthy(ready),
             "conformance": pick(record, "conformance", "conformance_status",
                                 "conformance_result", default=""),
             "has_tests": truthy(pick(record, "has_tests", "tests", "test_count", "has_test")),
-            "install_path": pick(record, "install_path", "install", "install_command",
-                                 "install_paths", "install_doc")}
+            "install_path": resolve_inventory_path(install, base)
+            if isinstance(install, str) else install}
 
 
-def collect_frozen(node, out):
-    """Every path the inventory marks frozen or superseded."""
+def collect_frozen(node, out, scan_root=None):
+    """Every path the inventory marks frozen or superseded.
+
+    Inventory paths are scan-root-relative, so each one is resolved
+    against the scan root before it is compared with the absolute
+    paths the filesystem walk produces.
+    """
+    base = scan_root or os.path.dirname(REPO)
     if isinstance(node, dict):
         marked = any(truthy(node.get(key)) for key in FROZEN_KEYS)
         state = str(pick(node, "state", "status", "lifecycle", "disposition", default="")).lower()
@@ -212,12 +264,14 @@ def collect_frozen(node, out):
             marked = True
         path = pick(node, "path", "root", "dir", "location", "crate_path", "repo_path")
         if marked and isinstance(path, str):
-            out.add(os.path.normpath(path))
+            out.add(resolve_inventory_path(path, base))
+        # A frozen record may name its successor under "successor" instead;
+        # that path is not itself frozen, so it is not collected here.
         for value in node.values():
-            collect_frozen(value, out)
+            collect_frozen(value, out, base)
     elif isinstance(node, list):
         for value in node:
-            collect_frozen(value, out)
+            collect_frozen(value, out, base)
 
 
 # --- filesystem ------------------------------------------------------------
@@ -283,13 +337,16 @@ def finalize(report):
 
 # --- checks ----------------------------------------------------------------
 
-def canonical_tree(trees, inventory):
+def canonical_tree(trees, inventory, scan_root=None):
     """The one contract tree the org points at, and how it was decided."""
+    base = scan_root or os.path.dirname(REPO)
     for record in trees_of(inventory):
         path = pick(record, "path", "root", "dir", "location")
         role = str(pick(record, "role", "kind", "state", "status", default="")).strip().lower()
         if isinstance(path, str) and (truthy(record.get("canonical")) or role == "canonical"):
-            return os.path.normpath(path), "declared by the inventory"
+            # Resolve the scan-root-relative inventory path so it can be
+            # compared with the absolute paths from the filesystem walk.
+            return resolve_inventory_path(path, base), "declared by the inventory"
     if not trees:
         return None, "no contract tree found"
     scored = []
@@ -553,8 +610,8 @@ def main(argv=None):
             inventory = json.load(handle)
     except (OSError, ValueError) as error:
         return fail(args.json, "inventory is malformed: %s (%s)" % (inventory_path, error))
-    org_root = os.path.abspath(pick(inventory, "scan_root", "scanRoot", "org_root", "root", "base",
-                                    default=os.path.dirname(REPO)))
+    org_root = resolve_scan_root(pick(inventory, "scan_root", "scanRoot", "org_root", "root", "base",
+                                      default="."))
     trees, repos, manifests = scan_tree(org_root)
     packages = []
     for manifest in manifests:
@@ -562,10 +619,10 @@ def main(argv=None):
         if parsed["name"]:
             packages.append({"name": parsed["name"], "path": os.path.dirname(manifest),
                              "manifest": manifest})
-    artifacts = [artifact_view(record) for record in artifacts_of(inventory)]
+    artifacts = [artifact_view(record, org_root) for record in artifacts_of(inventory)]
     frozen = set()
-    collect_frozen(inventory, frozen)
-    canonical, how = canonical_tree(trees, inventory)
+    collect_frozen(inventory, frozen, org_root)
+    canonical, how = canonical_tree(trees, inventory, org_root)
     report = new_report()
     report["checks"].append({"law": "L6", "check": "one canonical contract tree",
                               "status": "pass" if canonical else "unverified", "detail": how})
